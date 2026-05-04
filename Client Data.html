@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>保險客戶與索償管理系統</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: { primary: '#0ea5e9', secondary: '#334155', danger: '#ef4444', warning: '#f59e0b', success: '#10b981' },
+                    animation: { slideIn: 'slideIn 0.3s ease-out forwards', fadeIn: 'fadeIn 0.2s ease-in' },
+                    keyframes: {
+                        slideIn: { '0%': { opacity: 0, transform: 'translateY(10px)' }, '100%': { opacity: 1, transform: 'translateY(0)' } },
+                        fadeIn: { '0%': { opacity: 0 }, '100%': { opacity: 1 } }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Firebase Compat v10 -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+
+    <!-- SheetJS (Excel) -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f8fafc; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        // --- Firebase Configuration & Initialization ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'insurance-system-default';
+        let firebaseConfig;
+        try {
+            firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+                // Mock config if not provided in environment
+                apiKey: "mock-api-key", projectId: "mock-project", authDomain: "mock.firebaseapp.com"
+            };
+        } catch(e) {
+            console.warn("Firebase config parse error, using mock fallback");
+        }
+        
+        if (!firebase.apps.length && typeof __firebase_config !== 'undefined') {
+            firebase.initializeApp(firebaseConfig);
+        }
+        
+        // Mock DB for environments without real Firebase config to prevent crashing
+        const isMockEnv = typeof __firebase_config === 'undefined';
+        const db = isMockEnv ? null : firebase.firestore();
+        const auth = isMockEnv ? null : firebase.auth();
+
+        // --- Utility Components & SVG Icons ---
+        const Toast = ({ msg, type, onClose }) => {
+            useEffect(() => { const timer = setTimeout(onClose, 3000); return () => clearTimeout(timer); }, []);
+            const bg = type === 'error' ? 'bg-red-500' : type === 'warning' ? 'bg-yellow-500' : 'bg-green-500';
+            return (
+                <div className={`fixed top-5 right-5 ${bg} text-white px-6 py-3 rounded-xl shadow-lg z-50 animate-slideIn flex items-center`}>
+                    <span>{msg}</span>
+                </div>
+            );
+        };
+
+        const Icons = {
+            Dashboard: () => <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path></svg>,
+            Users: () => <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>,
+            AddUser: () => <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"></path></svg>,
+            Claims: () => <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>,
+            Trash: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>,
+            Calendar: () => <svg className="w-4 h-4 inline mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>,
+            Search: () => <svg className="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>,
+            Save: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"></path></svg>,
+            Close: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+        };
+
+        // --- Main App Component ---
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [clients, setClients] = useState([]);
+            const [claims, setClaims] = useState([]);
+            const [toast, setToast] = useState(null);
+            const [isLoading, setIsLoading] = useState(true);
+
+            // Auth & DB Initialization
+            useEffect(() => {
+                if (isMockEnv) {
+                    setIsLoading(false);
+                    return;
+                }
+
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await auth.signInWithCustomToken(__initial_auth_token);
+                        } else {
+                            await auth.signInAnonymously();
+                        }
+                    } catch (err) {
+                        console.error("Auth error:", err);
+                        showToast("登入失敗，請重試", "error");
+                    }
+                };
+                initAuth();
+
+                const unsubscribeAuth = auth.onAuthStateChanged(usr => {
+                    setUser(usr);
+                    if (!usr) setIsLoading(false);
+                });
+                return () => unsubscribeAuth();
+            }, []);
+
+            // Data Fetching
+            useEffect(() => {
+                if (!user || isMockEnv) return;
+
+                const clientsRef = db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('clients');
+                const claimsRef = db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('claims');
+
+                const unsubClients = clientsRef.onSnapshot(snap => {
+                    const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setClients(data);
+                    setIsLoading(false);
+                }, err => {
+                    console.error("Fetch clients error:", err);
+                    showToast("讀取客戶資料失敗", "error");
+                });
+
+                const unsubClaims = claimsRef.onSnapshot(snap => {
+                    const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setClaims(data);
+                }, err => {
+                    console.error("Fetch claims error:", err);
+                });
+
+                return () => { unsubClients(); unsubClaims(); };
+            }, [user]);
+
+            const showToast = (msg, type = 'success') => setToast({ msg, type });
+
+            // Core DB Actions
+            const saveClient = async (clientData) => {
+                if(isMockEnv) { showToast("模擬環境，儲存成功"); setClients([...clients, {id: Date.now().toString(), ...clientData}]); setActiveTab('clients'); return; }
+                try {
+                    const ref = db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('clients');
+                    if (clientData.id) {
+                        await ref.doc(clientData.id).update({...clientData, updatedAt: new Date().toISOString()});
+                    } else {
+                        await ref.add({...clientData, createdAt: new Date().toISOString()});
+                    }
+                    showToast("客戶儲存成功");
+                    setActiveTab('clients');
+                } catch (e) { showToast("儲存失敗: " + e.message, "error"); }
+            };
+
+            const deleteClient = async (id) => {
+                if(isMockEnv) { setClients(clients.filter(c=>c.id!==id)); showToast("已刪除"); return; }
+                if(!confirm("確定要刪除這位客戶及其所有資料嗎？")) return;
+                try {
+                    await db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('clients').doc(id).delete();
+                    showToast("客戶已刪除", "warning");
+                } catch(e) { showToast("刪除失敗", "error"); }
+            };
+
+            const saveClaim = async (claimData) => {
+                if(isMockEnv) { showToast("模擬環境，案件儲存成功"); return; }
+                try {
+                    const ref = db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('claims');
+                    if (claimData.id) {
+                        await ref.doc(claimData.id).update({...claimData, updatedAt: new Date().toISOString()});
+                    } else {
+                        await ref.add({...claimData, createdAt: new Date().toISOString()});
+                    }
+                    showToast("索償紀錄已更新");
+                } catch (e) { showToast("更新失敗", "error"); }
+            };
+
+            const deleteClaim = async (id) => {
+                if(isMockEnv) return;
+                if(!confirm("確定要刪除此索償案件？")) return;
+                await db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('claims').doc(id).delete();
+                showToast("案件已刪除");
+            };
+
+            // Layout Render
+            return (
+                <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-800">
+                    {toast && <Toast msg={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
+                    
+                    {/* Desktop Sidebar */}
+                    <div className="hidden md:flex flex-col w-64 bg-white border-r border-slate-200 shadow-sm z-10">
+                        <div className="p-6 border-b border-slate-100 flex items-center space-x-3">
+                            <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold">iC</div>
+                            <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-600 to-cyan-500">保險系統台</h1>
+                        </div>
+                        <nav className="flex-1 p-4 space-y-2">
+                            <NavItem icon={<Icons.Dashboard />} label="數據概覽" active={activeTab==='dashboard'} onClick={()=>setActiveTab('dashboard')} />
+                            <NavItem icon={<Icons.Users />} label="客戶名冊" active={activeTab==='clients'} onClick={()=>setActiveTab('clients')} />
+                            <NavItem icon={<Icons.AddUser />} label="新增客戶" active={activeTab==='wizard'} onClick={()=>setActiveTab('wizard')} />
+                            <NavItem icon={<Icons.Claims />} label="索償中心" active={activeTab==='claims'} onClick={()=>setActiveTab('claims')} />
+                        </nav>
+                    </div>
+
+                    {/* Main Content */}
+                    <div className="flex-1 overflow-y-auto pb-20 md:pb-0 relative hide-scrollbar">
+                        {isLoading ? (
+                            <div className="flex h-full items-center justify-center">
+                                <div className="w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
+                            </div>
+                        ) : (
+                            <div className="p-4 md:p-8 max-w-7xl mx-auto">
+                                {activeTab === 'dashboard' && <Dashboard clients={clients} claims={claims} />}
+                                {activeTab === 'clients' && <ClientList clients={clients} deleteClient={deleteClient} user={user} showToast={showToast} />}
+                                {activeTab === 'wizard' && <DataWizard saveClient={saveClient} cancel={()=>setActiveTab('clients')} />}
+                                {activeTab === 'claims' && <ClaimsGlobal claims={claims} clients={clients} saveClaim={saveClaim} deleteClaim={deleteClaim} />}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Mobile Bottom Nav */}
+                    <div className="md:hidden fixed bottom-0 w-full bg-white border-t border-slate-200 flex justify-around p-3 pb-safe z-20 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
+                        <MobileNavItem icon={<Icons.Dashboard />} label="概覽" active={activeTab==='dashboard'} onClick={()=>setActiveTab('dashboard')} />
+                        <MobileNavItem icon={<Icons.Users />} label="名冊" active={activeTab==='clients'} onClick={()=>setActiveTab('clients')} />
+                        <MobileNavItem icon={<Icons.AddUser />} label="新增" active={activeTab==='wizard'} onClick={()=>setActiveTab('wizard')} />
+                        <MobileNavItem icon={<Icons.Claims />} label="索償" active={activeTab==='claims'} onClick={()=>setActiveTab('claims')} />
+                    </div>
+                </div>
+            );
+        };
+
+        const NavItem = ({ icon, label, active, onClick }) => (
+            <button onClick={onClick} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all ${active ? 'bg-blue-50 text-blue-600 font-medium' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`}>
+                {icon}<span>{label}</span>
+            </button>
+        );
+
+        const MobileNavItem = ({ icon, label, active, onClick }) => (
+            <button onClick={onClick} className={`flex flex-col items-center p-2 ${active ? 'text-blue-600' : 'text-slate-400'}`}>
+                {icon}<span className="text-[10px] mt-1 font-medium">{label}</span>
+            </button>
+        );
+
+        // --- Module 1: Dashboard ---
+        const Dashboard = ({ clients, claims }) => {
+            const activeClients = clients.filter(c => c.status === 'active');
+            const potentialClients = clients.filter(c => c.status === 'potential');
+            
+            // Calculate Claims Total
+            let totalClaimAmount = 0;
+            claims.forEach(c => {
+                c.records?.forEach(r => { if(r.status === 'claimed') totalClaimAmount += Number(r.amount || 0); });
+            });
+
+            // Birthday Reminder Logic (Next 7 days)
+            const today = new Date();
+            const upcomingBirthdays = clients.filter(c => {
+                if(!c.birthday) return false;
+                const bday = new Date(c.birthday);
+                bday.setFullYear(today.getFullYear());
+                if(bday < today) bday.setFullYear(today.getFullYear() + 1); // Next year if passed
+                const diffTime = Math.abs(bday - today);
+                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+                c._daysToBday = diffDays;
+                return diffDays <= 7;
+            }).sort((a,b) => a._daysToBday - b._daysToBday);
+
+            // Policy Distribution Data
+            const policyCounts = { '危疾':0, '醫保':0, '儲蓄':0, '意外':0, '年金':0, '其他':0 };
+            activeClients.forEach(c => {
+                c.policies?.forEach(p => {
+                    if(policyCounts[p.category] !== undefined) policyCounts[p.category]++;
+                    else policyCounts['其他']++;
+                });
+            });
+            const totalPolicies = Object.values(policyCounts).reduce((a,b)=>a+b,0);
+            
+            // Generate simple conic gradient for pie chart
+            let currentAngle = 0;
+            const colors = ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#64748b'];
+            const conicStops = Object.entries(policyCounts).map(([key, val], idx) => {
+                if(totalPolicies === 0) return '';
+                const percentage = (val / totalPolicies) * 100;
+                const stop = `${colors[idx]} ${currentAngle}% ${currentAngle + percentage}%`;
+                currentAngle += percentage;
+                return stop;
+            }).filter(s=>s).join(', ');
+
+            return (
+                <div className="space-y-6 animate-slideIn">
+                    <h2 className="text-2xl font-bold">數據概覽</h2>
+                    
+                    {/* Birthday Banner */}
+                    {upcomingBirthdays.length > 0 && (
+                        <div className="bg-gradient-to-r from-pink-500 to-rose-400 rounded-xl p-4 text-white shadow-sm flex items-center justify-between">
+                            <div className="flex items-center space-x-3">
+                                <span className="text-2xl">🎂</span>
+                                <div>
+                                    <h3 className="font-bold">近期生日提醒</h3>
+                                    <p className="text-sm opacity-90">{upcomingBirthdays[0].name} ({upcomingBirthdays[0].nickname}) 還有 {upcomingBirthdays[0]._daysToBday} 天生日！</p>
+                                </div>
+                            </div>
+                            <a href={`https://wa.me/852${upcomingBirthdays[0].phone}`} target="_blank" className="bg-white text-rose-500 px-4 py-2 rounded-lg text-sm font-bold shadow hover:bg-rose-50 transition-colors">
+                                WhatsApp 祝賀
+                            </a>
+                        </div>
+                    )}
+
+                    {/* Stats Cards */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <StatCard title="活躍客戶" value={activeClients.length} color="blue" />
+                        <StatCard title="累積索償總額" value={`$${totalClaimAmount.toLocaleString()}`} color="green" />
+                        <StatCard title="潛在客戶" value={potentialClients.length} color="amber" />
+                    </div>
+
+                    {/* Charts Area */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+                            <h3 className="text-lg font-bold mb-6">保單分佈 (Total: {totalPolicies})</h3>
+                            <div className="flex flex-col md:flex-row items-center justify-center space-y-4 md:space-y-0 md:space-x-8">
+                                <div className="w-40 h-40 rounded-full border-4 border-white shadow-inner" style={{ background: totalPolicies > 0 ? `conic-gradient(${conicStops})` : '#e2e8f0' }}></div>
+                                <div className="space-y-2">
+                                    {Object.entries(policyCounts).map(([key, val], idx) => val > 0 && (
+                                        <div key={key} className="flex items-center text-sm">
+                                            <span className="w-3 h-3 rounded-full mr-2" style={{backgroundColor: colors[idx]}}></span>
+                                            <span className="w-12">{key}</span>
+                                            <span className="font-bold">{val}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 flex flex-col justify-center items-center text-slate-400">
+                            <Icons.Dashboard />
+                            <p className="mt-2 text-sm">新增客戶長條圖 (開發中)</p>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const StatCard = ({ title, value, color }) => {
+            const colorClasses = {
+                blue: 'bg-blue-50 text-blue-600',
+                green: 'bg-emerald-50 text-emerald-600',
+                amber: 'bg-amber-50 text-amber-600'
+            };
+            return (
+                <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 flex items-center space-x-4">
+                    <div className={`p-4 rounded-xl ${colorClasses[color]}`}>
+                        <Icons.Users />
+                    </div>
+                    <div>
+                        <p className="text-slate-500 text-sm font-medium">{title}</p>
+                        <p className="text-2xl font-bold text-slate-800">{value}</p>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- Module 5: Smart Excel Engine Logic ---
+        // Embedded here to be used by ClientList
+        const parseExcelDate = (dateVal) => {
+            if (!dateVal) return "";
+            if (dateVal instanceof Date) {
+                // Adjust for potential timezone shift causing previous day issue
+                const d = new Date(dateVal.getTime() - dateVal.getTimezoneOffset() * 60000);
+                return d.toISOString().split('T')[0];
+            }
+            if (typeof dateVal === 'number') {
+                const d = new Date((dateVal - (25567 + 2)) * 86400 * 1000);
+                return d.toISOString().split('T')[0];
+            }
+            return String(dateVal).split('T')[0];
+        };
+
+        const getVal = (row, exactMatches, fuzzyMatches = [], excludeKeywords = []) => {
+            const keys = Object.keys(row);
+            for (let key of keys) { if (exactMatches.includes(key)) return row[key]; }
+            for (let key of keys) {
+                const lowerKey = String(key).toLowerCase();
+                if (excludeKeywords.some(ex => lowerKey.includes(ex.toLowerCase()))) continue;
+                if (fuzzyMatches.some(fuz => lowerKey.includes(fuz.toLowerCase()))) return row[key];
+            }
+            return null;
+        };
+
+        const processExcelImport = async (file, currentClients, dbRef, showToast) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = async (e) => {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+                        const sheetName = workbook.SheetNames[0];
+                        const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
+
+                        const inMemoryMap = new Map();
+
+                        rows.forEach(row => {
+                            // 1. Identify Client
+                            const name = getVal(row, ['英文姓名', '姓名', '客戶姓名'], ['name']);
+                            const phone = String(getVal(row, ['電話', '手提電話', '聯絡電話'], ['phone']) || '').replace(/\D/g,'');
+                            if (!name) return; // Skip invalid rows
+
+                            const key = `${name}_${phone}`;
+                            
+                            // 2. Base Info Parsing
+                            if (!inMemoryMap.has(key)) {
+                                // Try to find existing client to merge ID and prevent duplication
+                                const existingClient = currentClients.find(c => c.name === name && (phone ? c.phone.includes(phone) : true));
+                                
+                                inMemoryMap.set(key, {
+                                    id: existingClient ? existingClient.id : null,
+                                    name: name,
+                                    phone: phone || (existingClient?.phone || ''),
+                                    nickname: getVal(row, ['暱稱'], ['nick']) || existingClient?.nickname || '',
+                                    birthday: parseExcelDate(getVal(row, ['出生日期', '生日'], ['birth'])) || existingClient?.birthday || '',
+                                    status: 'active', // Imported implies active
+                                    job: getVal(row, ['職業'], ['job', 'occupation']) || existingClient?.job || '',
+                                    policies: existingClient?.policies ? [...existingClient.policies] : [],
+                                    source: '匯入',
+                                    _seenInExcel: true // Marker for auto-delete logic
+                                });
+                            }
+
+                            const client = inMemoryMap.get(key);
+
+                            // 3. Policy Parsing
+                            const policyName = getVal(row, ['保障名稱', '計劃名稱', '產品名稱'], ['plan', 'product']);
+                            if (policyName) {
+                                const rawPremium = getVal(row, ['每期保費', '保費'], ['premium'], ['到期', '日期', 'due', '下次', 'date']);
+                                const premium = rawPremium ? String(rawPremium).replace(/[^0-9.]/g, '') : '';
+                                const currency = getVal(row, ['貨幣', '幣值'], ['currency']) || 'HKD';
+                                const policyNumber = getVal(row, ['保單號碼', '保單編號'], ['number', 'no.']);
+                                const effDate = parseExcelDate(getVal(row, ['生效日期', '保單日期'], ['effective', 'issue', 'date']));
+                                
+                                // Determine Category
+                                const knownCategories = ['危疾', '醫保', '儲蓄', '意外', '年金'];
+                                let category = '其他';
+                                for (let cat of knownCategories) {
+                                    if (policyName.includes(cat)) { category = cat; break; }
+                                }
+
+                                const newPolicy = { category, name: policyName, premium, currency, policyNumber, effectiveDate: effDate };
+                                
+                                // Smart Overwrite: If policy number exists, overwrite it. Else add.
+                                const existingPolicyIndex = client.policies.findIndex(p => p.policyNumber === policyNumber && policyNumber);
+                                if (existingPolicyIndex >= 0) {
+                                    client.policies[existingPolicyIndex] = newPolicy;
+                                } else {
+                                    // Check duplicate name as fallback if no number
+                                    const duplicateNameIdx = client.policies.findIndex(p => p.name === policyName);
+                                    if(duplicateNameIdx >=0) client.policies[duplicateNameIdx] = newPolicy;
+                                    else client.policies.push(newPolicy);
+                                }
+                            }
+                        });
+
+                        const finalClientsToSave = Array.from(inMemoryMap.values());
+                        
+                        // Execute Firestore Operations
+                        let processedCount = 0;
+                        const batch = typeof db.batch === 'function' ? db.batch() : null; // Firebase v10 compat supports batch
+
+                        for (let client of finalClientsToSave) {
+                            const { _seenInExcel, id, ...saveData } = client;
+                            const docRef = id ? dbRef.doc(id) : dbRef.doc();
+                            if(batch) batch.set(docRef, { ...saveData, updatedAt: new Date().toISOString() }, { merge: true });
+                            else if(id) await dbRef.doc(id).update({...saveData}); // fallback
+                            else await dbRef.add({...saveData});
+                            processedCount++;
+                        }
+                        if(batch) await batch.commit();
+
+                        // Auto-Delete Logic
+                        const existingActive = currentClients.filter(c => c.status === 'active');
+                        let deleteCount = 0;
+                        for (let ec of existingActive) {
+                            const key = `${ec.name}_${ec.phone}`;
+                            if (!inMemoryMap.has(key) && !inMemoryMap.has(`${ec.name}_`)) {
+                                if(batch) {
+                                   // Simple loop delete for safety instead of massive batch delete
+                                   await dbRef.doc(ec.id).delete();
+                                }
+                                deleteCount++;
+                            }
+                        }
+
+                        showToast(`成功匯入/更新 ${processedCount} 位客戶資料。${deleteCount > 0 ? `自動移除了 ${deleteCount} 位不在名單內的客戶。` : ''}`);
+                        resolve();
+                    } catch (err) {
+                        console.error(err);
+                        showToast("解析 Excel 失敗，請檢查格式", "error");
+                        reject(err);
+                    }
+                };
+                reader.readAsArrayBuffer(file);
+            });
+        };
+
+        // --- Module 2: Client List ---
+        const ClientList = ({ clients, deleteClient, user, showToast }) => {
+            const [search, setSearch] = useState('');
+            const [filterStatus, setFilterStatus] = useState('all');
+            const fileInputRef = useRef(null);
+
+            const filteredClients = clients.filter(c => {
+                const matchSearch = (c.name?.includes(search) || c.phone?.includes(search) || c.nickname?.includes(search));
+                const matchStatus = filterStatus === 'all' ? true : c.status === filterStatus;
+                return matchSearch && matchStatus;
+            }).sort((a,b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+
+            const handleImport = async (e) => {
+                const file = e.target.files[0];
+                if(!file || !user) return;
+                showToast("正在分析 Excel 資料...", "warning");
+                const dbRef = db.collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('clients');
+                await processExcelImport(file, clients, dbRef, showToast);
+                e.target.value = ''; // reset
+            };
+
+            return (
+                <div className="space-y-6 animate-slideIn">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center space-y-4 md:space-y-0">
+                        <h2 className="text-2xl font-bold">客戶名冊</h2>
+                        <div className="flex space-x-3 w-full md:w-auto">
+                            <button onClick={()=>fileInputRef.current.click()} className="flex items-center px-4 py-2 bg-emerald-100 text-emerald-700 rounded-lg hover:bg-emerald-200 text-sm font-medium transition-colors">
+                                匯入 Excel
+                            </button>
+                            <input type="file" ref={fileInputRef} className="hidden" accept=".xlsx, .xls" onChange={handleImport} />
+                        </div>
+                    </div>
+
+                    {/* Filters & Search */}
+                    <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex flex-col md:flex-row space-y-3 md:space-y-0 md:space-x-4">
+                        <div className="flex-1 relative">
+                            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none"><Icons.Search /></div>
+                            <input type="text" placeholder="搜尋姓名或電話..." value={search} onChange={e=>setSearch(e.target.value)} className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" />
+                        </div>
+                        <select value={filterStatus} onChange={e=>setFilterStatus(e.target.value)} className="border border-slate-200 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-blue-500">
+                            <option value="all">全部狀態</option>
+                            <option value="active">已成交</option>
+                            <option value="potential">潛在客戶</option>
+                        </select>
+                    </div>
+
+                    {/* Client Grid */}
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                        {filteredClients.map(client => <ClientCard key={client.id} client={client} onDelete={()=>deleteClient(client.id)} />)}
+                        {filteredClients.length === 0 && <div className="col-span-full text-center py-12 text-slate-400">找不到符合的客戶資料</div>}
+                    </div>
+                </div>
+            );
+        };
+
+        const ClientCard = ({ client, onDelete }) => {
+            const age = client.birthday ? Math.floor((new Date() - new Date(client.birthday).getTime()) / 3.15576e+10) : '?';
+            
+            return (
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden hover:shadow-md transition-shadow relative">
+                    {/* Header */}
+                    <div className="p-5 border-b border-slate-100 flex justify-between items-start">
+                        <div>
+                            <div className="flex items-center space-x-2">
+                                <h3 className="text-lg font-bold text-slate-800">{client.name}</h3>
+                                {client.nickname && <span className="text-sm text-slate-500">({client.nickname})</span>}
+                                <span className={`text-xs px-2 py-1 rounded-md font-medium ${client.status==='active'?'bg-blue-100 text-blue-700':'bg-amber-100 text-amber-700'}`}>
+                                    {client.status==='active' ? '已成交' : '潛在'}
+                                </span>
+                            </div>
+                            <div className="text-sm text-slate-500 mt-1 flex items-center space-x-3">
+                                <span>📱 {client.phone || '未提供'}</span>
+                                <span>🎂 {client.birthday ? `${client.birthday} (${age}歲)` : '未提供'}</span>
+                            </div>
+                            <div className="text-xs text-slate-400 mt-1">職業: {client.job || '-'} | 來源: {client.source || '-'}</div>
+                        </div>
+                        <button onClick={onDelete} className="text-slate-300 hover:text-red-500 transition-colors" title="刪除"><Icons.Trash /></button>
+                    </div>
+
+                    {/* Warning Blocks */}
+                    {client.medicalHistory && (
+                        <div className="px-5 py-2 bg-red-50 border-l-4 border-red-500 text-red-700 text-sm flex items-start space-x-2">
+                            <span className="font-bold mt-0.5">!</span><p><span className="font-semibold">病歷:</span> {client.medicalHistory}</p>
+                        </div>
+                    )}
+                    {client.notes && (
+                        <div className="px-5 py-2 bg-yellow-50 border-l-4 border-yellow-400 text-yellow-700 text-sm flex items-start space-x-2">
+                            <span className="font-bold mt-0.5">#</span><p><span className="font-semibold">備註:</span> {client.notes}</p>
+                        </div>
+                    )}
+
+                    {/* Policies Section */}
+                    {client.status === 'active' && client.policies && client.policies.length > 0 && (
+                        <div className="p-5 bg-slate-50/50">
+                            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">持有保單 ({client.policies.length})</h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                {client.policies.map((p, idx) => (
+                                    <div key={idx} className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm relative">
+                                        <div className="absolute top-3 right-3 text-xs bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-medium">{p.category}</div>
+                                        <p className="font-semibold text-slate-800 text-sm pr-12 line-clamp-1" title={p.name}>{p.name}</p>
+                                        <div className="mt-2 text-xs text-slate-500 space-y-1">
+                                            <p><span className="text-slate-400">編號:</span> {p.policyNumber || '-'}</p>
+                                            <p className="font-medium text-slate-700"><span className="text-slate-400 font-normal">保費:</span> {p.premium ? `${p.currency} ${p.premium}` : '-'}</p>
+                                            {p.effectiveDate && <p className="flex items-center text-blue-600"><Icons.Calendar /> {p.effectiveDate}</p>}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // --- Module 3: Data Entry Wizard ---
+        const DataWizard = ({ saveClient, cancel }) => {
+            const [step, setStep] = useState(1);
+            const [isSaving, setIsSaving] = useState(false);
+            const [formData, setFormData] = useState({
+                name: '', nickname: '', phone: '', birthday: '', source: '朋友介紹', referrer: '',
+                status: 'potential', dealDate: '', policies: [],
+                job: '', income: '', medicalHistory: '', notes: ''
+            });
+
+            // Dynamic Policy Management
+            const addPolicy = () => setFormData({...formData, policies: [...formData.policies, { category: '危疾', name: '', premium: '', currency: 'HKD', policyNumber: '', effectiveDate: '' }]});
+            const updatePolicy = (idx, field, value) => {
+                const newPolicies = [...formData.policies];
+                newPolicies[idx][field] = value;
+                setFormData({...formData, policies: newPolicies});
+            };
+            const removePolicy = (idx) => setFormData({...formData, policies: formData.policies.filter((_, i) => i !== idx)});
+
+            const handleSave = async () => {
+                if(!formData.name) return alert('姓名為必填');
+                setIsSaving(true);
+                await saveClient(formData);
+                setIsSaving(false);
+            };
+
+            return (
+                <div className="max-w-3xl mx-auto bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden animate-slideIn">
+                    {/* Progress Bar */}
+                    <div className="flex border-b border-slate-100">
+                        {['基本資料', '狀態與保單', '詳細背景'].map((label, i) => (
+                            <div key={i} className={`flex-1 text-center py-3 text-sm font-medium ${step === i+1 ? 'bg-blue-50 text-blue-600 border-b-2 border-blue-600' : 'text-slate-400'}`}>
+                                Step {i+1}: {label}
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="p-6 md:p-8">
+                        {/* Step 1 */}
+                        <div className={step === 1 ? 'block space-y-4' : 'hidden'}>
+                            <div className="grid grid-cols-2 gap-4">
+                                <div><label className="block text-sm text-slate-500 mb-1">姓名 *</label><input type="text" className="w-full border rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none" value={formData.name} onChange={e=>setFormData({...formData, name: e.target.value})} /></div>
+                                <div><label className="block text-sm text-slate-500 mb-1">暱稱</label><input type="text" className="w-full border rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none" value={formData.nickname} onChange={e=>setFormData({...formData, nickname: e.target.value})} /></div>
+                                <div><label className="block text-sm text-slate-500 mb-1">電話</label><input type="tel" className="w-full border rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none" value={formData.phone} onChange={e=>setFormData({...formData, phone: e.target.value})} /></div>
+                                <div><label className="block text-sm text-slate-500 mb-1">生日</label><input type="date" className="w-full border rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none" value={formData.birthday} onChange={e=>setFormData({...formData, birthday: e.target.value})} /></div>
+                            </div>
+                            <div>
+                                <label className="block text-sm text-slate-500 mb-1">來源</label>
+                                <select className="w-full border rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none" value={formData.source} onChange={e=>setFormData({...formData, source: e.target.value})}>
+                                    <option>朋友介紹</option><option>網上</option><option>冷氣</option><option>其他</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        {/* Step 2 */}
+                        <div className={step === 2 ? 'block space-y-6' : 'hidden'}>
+                            <div className="flex space-x-4">
+                                <button onClick={()=>setFormData({...formData, status: 'potential'})} className={`flex-1 py-3 rounded-xl border-2 font-bold ${formData.status==='potential'?'border-amber-500 bg-amber-50 text-amber-600':'border-slate-100 text-slate-400'}`}>潛在客戶</button>
+                                <button onClick={()=>setFormData({...formData, status: 'active'})} className={`flex-1 py-3 rounded-xl border-2 font-bold ${formData.status==='active'?'border-blue-500 bg-blue-50 text-blue-600':'border-slate-100 text-slate-400'}`}>已成交</button>
+                            </div>
+
+                            {formData.status === 'active' && (
+                                <div className="bg-slate-50 p-4 rounded-xl space-y-4">
+                                    <div><label className="block text-sm text-slate-500 mb-1">成交日期</label><input type="date" className="w-full border rounded-lg p-2 outline-none" value={formData.dealDate} onChange={e=>setFormData({...formData, dealDate: e.target.value})} /></div>
+                                    
+                                    <div className="flex justify-between items-center mt-4 border-t pt-4">
+                                        <h4 className="font-bold text-slate-700">名下保單</h4>
+                                        <button onClick={addPolicy} className="text-sm bg-white border border-slate-300 px-3 py-1 rounded-lg hover:bg-slate-100">+ 新增保單</button>
+                                    </div>
+                                    
+                                    {formData.policies.map((p, idx) => (
+                                        <div key={idx} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm relative space-y-3">
+                                            <button onClick={()=>removePolicy(idx)} className="absolute top-2 right-2 text-red-400 hover:text-red-600"><Icons.Close /></button>
+                                            <div className="grid grid-cols-2 gap-3 pr-6">
+                                                <select className="border rounded p-1.5 text-sm outline-none" value={p.category} onChange={e=>updatePolicy(idx, 'category', e.target.value)}>
+                                                    {['危疾', '醫保', '儲蓄', '意外', '年金', '其他'].map(opt=><option key={opt}>{opt}</option>)}
+                                                </select>
+                                                <input type="text" placeholder="保單名稱" className="border rounded p-1.5 text-sm outline-none" value={p.name} onChange={e=>updatePolicy(idx, 'name', e.target.value)} />
+                                            </div>
+                                            <div className="grid grid-cols-3 gap-2">
+                                                <input type="text" placeholder="保單編號" className="border rounded p-1.5 text-sm outline-none" value={p.policyNumber} onChange={e=>updatePolicy(idx, 'policyNumber', e.target.value)} />
+                                                <div className="flex"><select className="border rounded-l p-1.5 text-sm outline-none bg-slate-50 w-16" value={p.currency} onChange={e=>updatePolicy(idx, 'currency', e.target.value)}><option>HKD</option><option>USD</option></select><input type="number" placeholder="保費" className="border-y border-r rounded-r p-1.5 text-sm outline-none w-full" value={p.premium} onChange={e=>updatePolicy(idx, 'premium', e.target.value)} /></div>
+                                                <input type="date" className="border rounded p-1.5 text-sm outline-none" value={p.effectiveDate} onChange={e=>updatePolicy(idx, 'effectiveDate', e.target.value)} />
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {formData.policies.length === 0 && <p className="text-sm text-center text-slate-400 py-4">尚未新增任何保單</p>}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Step 3 */}
+                        <div className={step === 3 ? 'block space-y-4' : 'hidden'}>
+                            <div><label className="block text-sm text-slate-500 mb-1">職業</label><input type="text" className="w-full border rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none" value={formData.job} onChange={e=>setFormData({...formData, job: e.target.value})} /></div>
+                            <div>
+                                <label className="block text-sm text-red-500 font-bold mb-1">病歷資料 (重點)</label>
+                                <textarea rows="3" className="w-full border-2 border-red-200 rounded-lg p-2 focus:border-red-500 outline-none bg-red-50" placeholder="如有特殊病歷請在此註明..." value={formData.medicalHistory} onChange={e=>setFormData({...formData, medicalHistory: e.target.value})}></textarea>
+                            </div>
+                            <div>
+                                <label className="block text-sm text-amber-600 font-bold mb-1">一般備註</label>
+                                <textarea rows="3" className="w-full border-2 border-amber-200 rounded-lg p-2 focus:border-amber-500 outline-none bg-amber-50" value={formData.notes} onChange={e=>setFormData({...formData, notes: e.target.value})}></textarea>
+                            </div>
+                        </div>
+
+                        {/* Footer Controls */}
+                        <div className="flex justify-between mt-8 pt-6 border-t border-slate-100">
+                            {step > 1 ? <button onClick={()=>setStep(step-1)} className="px-6 py-2 border rounded-lg text-slate-600 hover:bg-slate-50">上一步</button> : <button onClick={cancel} className="px-6 py-2 text-slate-400 hover:text-slate-600">取消</button>}
+                            {step < 3 ? <button onClick={()=>setStep(step+1)} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">下一步</button> : 
+                            <button onClick={handleSave} disabled={isSaving} className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center shadow-md">
+                                {isSaving ? '儲存中...' : <><Icons.Save /> <span className="ml-2">確認儲存</span></>}
+                            </button>}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- Module 4: Claims Management ---
+        const ClaimsGlobal = ({ claims, clients, saveClaim, deleteClaim }) => {
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [editingClaim, setEditingClaim] = useState(null);
+
+            const openModal = (claim = null) => {
+                if(claim) setEditingClaim(claim);
+                else setEditingClaim({ clientId: '', clientName: '', type: 'medical', title: '', date: '', status: 'processing', records: [] });
+                setIsModalOpen(true);
+            };
+
+            return (
+                <div className="space-y-6 animate-slideIn">
+                    <div className="flex justify-between items-center">
+                        <h2 className="text-2xl font-bold">全域索償中心</h2>
+                        <button onClick={()=>openModal()} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium text-sm">+ 新增案件</button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {claims.map(claim => {
+                            const totalAmount = claim.records?.reduce((sum, r) => sum + Number(r.amount || 0), 0) || 0;
+                            const claimedAmount = claim.records?.filter(r=>r.status==='claimed').reduce((sum, r) => sum + Number(r.amount || 0), 0) || 0;
+                            
+                            return (
+                                <div key={claim.id} className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 relative group cursor-pointer hover:border-blue-300 transition-colors" onClick={()=>openModal(claim)}>
+                                    <div className="flex justify-between items-start mb-2">
+                                        <span className={`text-xs px-2 py-1 rounded font-bold ${claim.type==='medical'?'bg-emerald-100 text-emerald-700':'bg-amber-100 text-amber-700'}`}>{claim.type === 'medical' ? '醫療' : '意外'}</span>
+                                        <button onClick={(e)=>{e.stopPropagation(); deleteClaim(claim.id)}} className="text-slate-300 hover:text-red-500 hidden group-hover:block"><Icons.Trash /></button>
+                                    </div>
+                                    <h3 className="font-bold text-lg">{claim.title}</h3>
+                                    <p className="text-sm text-slate-500 mb-4">{claim.clientName} | 發生: {claim.date}</p>
+                                    
+                                    <div className="bg-slate-50 p-3 rounded-lg flex justify-between items-end mt-auto">
+                                        <div className="text-xs text-slate-500 space-y-1">
+                                            <p>紀錄: {claim.records?.length || 0} 筆</p>
+                                            <p>狀態: <span className={claim.status==='completed'?'text-green-600':'text-amber-500'}>{claim.status==='completed'?'已結案':'處理中'}</span></p>
+                                        </div>
+                                        <div className="text-right">
+                                            <p className="text-xs text-slate-400">已批核 / 總計</p>
+                                            <p className="font-bold text-blue-600 text-lg">${claimedAmount} <span className="text-slate-300 text-sm">/ ${totalAmount}</span></p>
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        {claims.length === 0 && <p className="text-slate-400 col-span-full">暫無索償案件</p>}
+                    </div>
+
+                    {/* Claims Modal */}
+                    {isModalOpen && <ClaimsModal claimData={editingClaim} clients={clients} onClose={()=>setIsModalOpen(false)} onSave={saveClaim} />}
+                </div>
+            );
+        };
+
+        const ClaimsModal = ({ claimData, clients, onClose, onSave }) => {
+            const [data, setData] = useState(claimData);
+            
+            const handleClientChange = (e) => {
+                const clientId = e.target.value;
+                const clientName = clients.find(c=>c.id === clientId)?.name || '';
+                setData({...data, clientId, clientName});
+            };
+
+            const addRecord = () => setData({...data, records: [...(data.records||[]), { id: Date.now(), date: '', item: '', amount: '', status: 'processing', statusChangedAt: '' }]});
+            const updateRecord = (idx, field, val) => {
+                const newRecs = [...data.records];
+                newRecs[idx][field] = val;
+                if(field === 'status') newRecs[idx].statusChangedAt = new Date().toLocaleString('zh-HK');
+                setData({...data, records: newRecs});
+            };
+            
+            return (
+                <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl animate-fadeIn">
+                        <div className="p-5 border-b flex justify-between items-center bg-slate-50 rounded-t-2xl">
+                            <h3 className="font-bold text-lg">{data.id ? '編輯索償案件' : '新增索償案件'}</h3>
+                            <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><Icons.Close /></button>
+                        </div>
+                        
+                        <div className="p-5 overflow-y-auto flex-1 space-y-4">
+                            <div className="grid grid-cols-2 gap-4">
+                                <div><label className="block text-sm mb-1 text-slate-600">選擇客戶</label>
+                                    <select className="w-full border rounded p-2 outline-none" value={data.clientId} onChange={handleClientChange}>
+                                        <option value="">-- 請選擇 --</option>
+                                        {clients.map(c=><option key={c.id} value={c.id}>{c.name} {c.phone}</option>)}
+                                    </select>
+                                </div>
+                                <div><label className="block text-sm mb-1 text-slate-600">案件類型</label>
+                                    <select className="w-full border rounded p-2 outline-none" value={data.type} onChange={e=>setData({...data, type: e.target.value})}>
+                                        <option value="medical">醫療</option><option value="accident">意外</option>
+                                    </select>
+                                </div>
+                                <div className="col-span-2"><label className="block text-sm mb-1 text-slate-600">標題</label><input type="text" className="w-full border rounded p-2 outline-none" value={data.title} onChange={e=>setData({...data, title: e.target.value})} placeholder="例如: 聖保祿醫院切除盲腸手術" /></div>
+                                <div><label className="block text-sm mb-1 text-slate-600">發生日期</label><input type="date" className="w-full border rounded p-2 outline-none" value={data.date} onChange={e=>setData({...data, date: e.target.value})} /></div>
+                                <div><label className="block text-sm mb-1 text-slate-600">案件狀態</label>
+                                    <select className="w-full border rounded p-2 outline-none font-bold" value={data.status} onChange={e=>setData({...data, status: e.target.value})}>
+                                        <option value="processing">處理中</option><option value="completed">已結案</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="mt-6 border-t pt-4">
+                                <div className="flex justify-between items-center mb-3">
+                                    <h4 className="font-bold text-slate-700">單據紀錄 (Records)</h4>
+                                    <button onClick={addRecord} className="text-sm bg-blue-50 text-blue-600 px-3 py-1 rounded hover:bg-blue-100">+ 新增紀錄</button>
+                                </div>
+                                <div className="space-y-3">
+                                    {(data.records||[]).map((r, idx) => (
+                                        <div key={r.id} className={`p-3 border rounded-xl flex items-center space-x-3 transition-colors ${r.status==='claimed'?'bg-emerald-50 border-emerald-200':'bg-white'}`}>
+                                            <input type="date" className="border rounded p-1.5 text-sm w-32 outline-none bg-transparent" value={r.date} onChange={e=>updateRecord(idx,'date',e.target.value)} />
+                                            <input type="text" placeholder="診斷/項目" className="border rounded p-1.5 text-sm flex-1 outline-none bg-transparent" value={r.item} onChange={e=>updateRecord(idx,'item',e.target.value)} />
+                                            <input type="number" placeholder="$ 金額" className="border rounded p-1.5 text-sm w-24 outline-none bg-transparent font-bold text-blue-600" value={r.amount} onChange={e=>updateRecord(idx,'amount',e.target.value)} />
+                                            
+                                            <button onClick={()=>updateRecord(idx,'status', r.status==='processing'?'claimed':'processing')} className={`px-3 py-1.5 rounded text-xs font-bold w-24 shadow-sm ${r.status==='processing'?'bg-amber-100 text-amber-700':'bg-emerald-500 text-white'}`}>
+                                                {r.status==='processing' ? '⏳ 處理中' : '✅ 已索償'}
+                                            </button>
+                                            <button onClick={()=>setData({...data, records: data.records.filter((_,i)=>i!==idx)})} className="text-slate-300 hover:text-red-500"><Icons.Close /></button>
+                                        </div>
+                                    ))}
+                                    {(!data.records || data.records.length===0) && <p className="text-sm text-slate-400 text-center py-4">無單據紀錄</p>}
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div className="p-4 border-t flex justify-end space-x-3 bg-slate-50 rounded-b-2xl">
+                            <button onClick={onClose} className="px-5 py-2 text-slate-600 hover:bg-slate-200 rounded-lg">取消</button>
+                            <button onClick={()=>{onSave(data); onClose();}} className="px-5 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 shadow-md">儲存案件</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
